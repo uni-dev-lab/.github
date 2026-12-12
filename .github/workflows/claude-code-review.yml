@@ -92,6 +92,7 @@ jobs:
         run: git -C pr-head fetch --no-tags "${{ github.server_url }}/${{ github.repository }}" "+refs/heads/${{ github.event.pull_request.base.ref }}:refs/remotes/origin/${{ github.event.pull_request.base.ref }}"
 
       - name: Run Claude Code Review
+        id: claude
         uses: anthropics/claude-code-action@v1
         env:
           # Trips the `/review-pr` skill's CI override: skip worktree creation and
@@ -137,17 +138,37 @@ jobs:
 
             Do NOT skip the subagent dispatch in favor of inlining the review.
 
-      # The action hides Claude's output (it can contain tool results). When the
-      # run fails, print only the final error message so the cause is visible.
-      - name: Show Claude error
-        if: ${{ failure() }}
+      # The action hides Claude's output (it can contain tool results). Claude's
+      # final message is surfaced only when something went wrong:
+      #   - the run failed: print the error message;
+      #   - the run succeeded but review.md is missing: if the final message is
+      #     the review itself (Claude printed it instead of writing the file),
+      #     save it as review.md; otherwise print it so the cause is visible.
+      - name: Check Claude output
+        if: ${{ !cancelled() }}
+        env:
+          CLAUDE_OUTCOME: ${{ steps.claude.outcome }}
         run: |
+          review=.review-output/review.md
+          [ "${CLAUDE_OUTCOME}" = success ] && [ -s "${review}" ] && exit 0
+
           out="${RUNNER_TEMP}/claude-execution-output.json"
-          if [ -s "${out}" ]; then
-            msg=$(jq -r '[.. | objects | select(.type? == "result") | .result // empty] | last // "no result message"' "${out}" | head -c 2000)
-            echo "::error title=Claude error::${msg//$'\n'/ }"
-          else
+          if [ ! -s "${out}" ]; then
             echo "::error::No Claude output file at ${out}"
+            exit 0
+          fi
+          msg=$(jq -r '[.. | objects | select(.type? == "result") | .result // empty] | last // "no result message"' "${out}")
+
+          if [ "${CLAUDE_OUTCOME}" != success ]; then
+            short=$(head -c 2000 <<< "${msg}")
+            echo "::error title=Claude error::${short//$'\n'/ }"
+          elif grep -q '^## Code Review:' <<< "${msg}"; then
+            mkdir -p .review-output
+            sed -n '/^## Code Review:/,$p' <<< "${msg}" > "${review}"
+            echo "::warning::Claude printed the review instead of writing ${review}; using its final message."
+          else
+            short=$(head -c 2000 <<< "${msg}")
+            echo "::error title=No review written::${short//$'\n'/ }"
           fi
 
       - name: Upload review

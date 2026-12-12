@@ -177,6 +177,8 @@ jobs:
         with:
           name: review-output
           path: .review-output/
+          # upload-artifact skips dot-directories unless this is set.
+          include-hidden-files: true
           if-no-files-found: ignore
           retention-days: 7
 

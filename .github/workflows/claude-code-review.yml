@@ -10,6 +10,12 @@ name: Claude Code Review (shared)
 # no Critical or Important findings, otherwise a COMMENT review with inline
 # comments. It never uses REQUEST_CHANGES, so a human can always override.
 #
+# Build first: the review only starts once the caller's build check (input
+# `build-check`, e.g. `build`) has passed on the PR's head commit. If the build
+# fails or does not finish within 40 minutes, Claude does not run and nothing
+# is posted; the `wait-for-build` job fails with the reason. The next push
+# (or removing and re-adding the label) tries again.
+#
 # Human-only paths: a PR that touches `.github/`, `.claude/` or `CLAUDE.md`
 # (workflows, review skill, reviewer agent, rules) is never approved by the
 # bot — it gets a COMMENT review and a human with write access must approve.
@@ -28,7 +34,8 @@ name: Claude Code Review (shared)
 #   - `.claude/skills/review-pr/SKILL.md` whose Step 5 block uses the headings
 #     `### Critical (must fix)` and `### Important (should fix)`, and whose CI
 #     override honours $PR_WORKTREE.
-#   - Job permissions `contents: read`, `pull-requests: write`.
+#   - Job permissions `checks: read`, `contents: read`, `pull-requests: write`.
+#   - `with: build-check: <job name of the build check>`.
 #   - An environment `ai-reviewer` in the calling repository, with Deployment
 #     branches limited to `main` and the secret CLAUDE_CODE_OAUTH_TOKEN. The
 #     token is deliberately NOT an org or repo secret: environment secrets are
@@ -50,9 +57,55 @@ on:
         description: Claude model. `opus` always resolves to the latest Opus.
         type: string
         default: opus
+      build-check:
+        description: >-
+          Name of the CI check run that must pass on the PR head before the
+          review starts (the job name in the build workflow, e.g. `build`).
+        type: string
+        required: true
 
 jobs:
+  wait-for-build:
+    if: github.event_name == 'pull_request_target'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      checks: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+      BUILD_CHECK: ${{ inputs.build-check }}
+    steps:
+      - name: Wait for the build check to pass
+        run: |
+          set -uo pipefail
+          # Only check runs created by GitHub Actions (app 15368) count, so
+          # another app cannot fake a passing build with the same name.
+          deadline=$(( $(date +%s) + 40 * 60 ))
+          while :; do
+            run=$(gh api --method GET "repos/${GITHUB_REPOSITORY}/commits/${HEAD_SHA}/check-runs" \
+                    -f check_name="${BUILD_CHECK}" -F app_id=15368 \
+                    --jq '.check_runs | sort_by(.id) | last
+                          | if . then "\(.status)|\(.conclusion // "")|\(.html_url)" else "" end') || run=''
+            IFS='|' read -r status conclusion url <<< "${run}"
+            if [ "${status:-}" = completed ]; then
+              if [ "${conclusion}" = success ]; then
+                echo "Build passed: ${url}"
+                exit 0
+              fi
+              echo "::error title=Build did not pass::The '${BUILD_CHECK}' check finished as '${conclusion}', so the AI review was skipped. Fix the build and push to run the review again. ${url}"
+              exit 1
+            fi
+            if [ "$(date +%s)" -ge "${deadline}" ]; then
+              echo "::error title=Build did not finish::No completed '${BUILD_CHECK}' check on ${HEAD_SHA} after 40 minutes, so the AI review was skipped. Push again or remove and re-add the label."
+              exit 1
+            fi
+            echo "Waiting for '${BUILD_CHECK}' (${status:-not started yet})..."
+            sleep 20
+          done
+
   claude-review:
+    needs: wait-for-build
     # The trust boundary below depends on running from the base branch.
     if: github.event_name == 'pull_request_target'
     runs-on: ubuntu-latest

@@ -21,7 +21,7 @@ The review it posts:
   must approve those.
 
 The header of the workflow file lists what a calling repository needs (review skill,
-`checks: read` permission and the `build-check` input, `ai-reviewer` environment limited to `main` with `CLAUDE_CODE_OAUTH_TOKEN`, Actions
-allowed to approve PRs, branch rules).
+`checks: read` permission and the `build-check` input, `ai-reviewer` environment limited
+to `main` with `CLAUDE_CODE_OAUTH_TOKEN`, Actions allowed to approve PRs, branch rules).
 
 Changes here affect how every repository is reviewed, so they need a human approval.

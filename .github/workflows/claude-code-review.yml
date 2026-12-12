@@ -137,6 +137,19 @@ jobs:
 
             Do NOT skip the subagent dispatch in favor of inlining the review.
 
+      # The action hides Claude's output (it can contain tool results). When the
+      # run fails, print only the final error message so the cause is visible.
+      - name: Show Claude error
+        if: ${{ failure() }}
+        run: |
+          out="${RUNNER_TEMP}/claude-execution-output.json"
+          if [ -s "${out}" ]; then
+            msg=$(jq -r '[.. | objects | select(.type? == "result") | .result // empty] | last // "no result message"' "${out}" | head -c 2000)
+            echo "::error title=Claude error::${msg//$'\n'/ }"
+          else
+            echo "::error::No Claude output file at ${out}"
+          fi
+
       - name: Upload review
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4
